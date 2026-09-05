@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
@@ -36,6 +37,8 @@ import org.json.JSONObject
 private fun JSONObject.optNonBlankString(name: String): String? =
     if (isNull(name)) null else optString(name).takeIf { it.isNotBlank() }
 
+internal const val DOWNLOAD_TAG = "YamuDownload"
+
 internal object DownloadCoordinator {
     private val mutableStatus = MutableStateFlow<DownloadStatus>(DownloadStatus.Idle)
     val status = mutableStatus.asStateFlow()
@@ -55,6 +58,7 @@ internal object DownloadCoordinator {
         try {
             ContextCompat.startForegroundService(context, intent)
         } catch (error: Throwable) {
+            Log.e(DOWNLOAD_TAG, "Failed to start download service for $resourceLink", error)
             mutableStatus.value = DownloadStatus.Failure(
                 error.message ?: "Android не разрешил запустить скачивание",
             )
@@ -70,6 +74,7 @@ internal object DownloadCoordinator {
     }
 
     fun reject(message: String) {
+        Log.w(DOWNLOAD_TAG, "Download rejected: $message")
         if (!mutableStatus.value.isBusy) mutableStatus.value = DownloadStatus.Failure(message)
     }
 
@@ -112,6 +117,11 @@ class DownloadService : Service() {
             } catch (error: Throwable) {
                 val cancelled = DownloadCoordinator.status.value is DownloadStatus.Cancelling ||
                     error.message?.contains("cancelled", ignoreCase = true) == true
+                if (cancelled) {
+                    Log.i(DOWNLOAD_TAG, "Download cancelled: $resourceLink")
+                } else {
+                    Log.e(DOWNLOAD_TAG, "Download failed: $resourceLink", error)
+                }
                 DownloadCoordinator.update(
                     if (cancelled) {
                         DownloadStatus.Cancelled

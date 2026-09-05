@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -490,9 +491,13 @@ private fun DownloaderScreen(
     fun download(rawLink: String) {
         val normalizedLink = MainActivity.extractResourceLink(rawLink)
         if (normalizedLink == null) {
-            DownloadCoordinator.reject("Вставьте ссылку на трек, альбом или плейлист")
+            Log.w(DOWNLOAD_TAG, "Rejected link: ${rawLink.trim()}")
+            DownloadCoordinator.reject(
+                "Ссылка не распознана. Нужна ссылка music.yandex.* на трек, альбом или плейлист",
+            )
             return
         }
+        Log.i(DOWNLOAD_TAG, "Starting download for $normalizedLink")
         link = normalizedLink
         DownloadCoordinator.start(context, normalizedLink)
     }

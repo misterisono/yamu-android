@@ -610,8 +610,9 @@ async fn write_lyrics_sidecar(
 }
 
 fn parse_resource_link(reference: &str) -> Result<ResourceReference> {
-    if !reference.starts_with("https://music.yandex.ru/") {
-        bail!("only Yandex Music links are accepted");
+    let reference = reference.trim();
+    if !is_yandex_music_link(reference) {
+        bail!("only Yandex Music links are accepted: {reference}");
     }
     if let Ok(track) = reference.parse::<TrackRef>() {
         return Ok(ResourceReference::Track(track));
@@ -622,7 +623,19 @@ fn parse_resource_link(reference: &str) -> Result<ResourceReference> {
     if let Ok(playlist) = reference.parse::<PlaylistSourceRef>() {
         return Ok(ResourceReference::Playlist(playlist));
     }
-    bail!("link must point to a track, album, or playlist")
+    bail!("link must point to a track, album, or playlist: {reference}")
+}
+
+/// Accepts `https://music.yandex.<tld>/...` for any single-label TLD, matching the
+/// host rule of the `yamu` resource parsers.
+fn is_yandex_music_link(reference: &str) -> bool {
+    let Some(rest) = reference.strip_prefix("https://music.yandex.") else {
+        return false;
+    };
+    let Some((tld, _path)) = rest.split_once('/') else {
+        return false;
+    };
+    !tld.is_empty() && tld.chars().all(|c| c.is_ascii_alphabetic())
 }
 
 fn metadata_for_track(
@@ -946,7 +959,20 @@ mod tests {
             ),
             Ok(ResourceReference::Playlist(PlaylistSourceRef::Uuid(_)))
         ));
+        assert!(matches!(
+            parse_resource_link(
+                "https://music.yandex.com/album/37413309/track/5407131?utm_medium=copy_link&ref_id=2ea5550f-baf7-4185-be28-0415d373ae4e"
+            ),
+            Ok(ResourceReference::Track(_))
+        ));
+        assert!(matches!(
+            parse_resource_link("https://music.yandex.kz/album/37413309"),
+            Ok(ResourceReference::Album(_))
+        ));
         assert!(parse_resource_link("94298678").is_err());
+        assert!(parse_resource_link("https://music.yandex.evil.com/album/1").is_err());
+        assert!(parse_resource_link("http://music.yandex.ru/album/1").is_err());
+        assert!(parse_resource_link("https://example.com/album/1").is_err());
     }
 
     #[test]

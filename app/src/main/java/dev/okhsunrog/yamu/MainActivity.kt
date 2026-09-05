@@ -6,6 +6,7 @@ import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -51,12 +52,18 @@ class MainActivity : ComponentActivity() {
                 intent.getStringExtra(Intent.EXTRA_TEXT)
             else -> null
         }
-        extractResourceLink(candidate)?.let {
-            getSystemService(ShortcutManager::class.java)
-                ?.reportShortcutUsed("download-shared-track")
-            intentSequence += 1
-            incomingLink = IncomingLink(it, intentSequence)
+        val link = extractResourceLink(candidate)
+        if (link == null) {
+            if (candidate != null) {
+                Log.w(TAG, "Ignoring ${intent?.action} without a Yandex Music link: $candidate")
+            }
+            return
         }
+        Log.i(TAG, "Received link via ${intent?.action}: $link")
+        getSystemService(ShortcutManager::class.java)
+            ?.reportShortcutUsed("download-shared-track")
+        intentSequence += 1
+        incomingLink = IncomingLink(link, intentSequence)
     }
 
     private fun publishShareShortcut() {
@@ -74,10 +81,11 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val TAG = "YamuMain"
         private const val SHARE_CATEGORY =
             "dev.okhsunrog.yamu.category.DOWNLOAD"
         private val YANDEX_MUSIC_LINK = Pattern.compile(
-            "https://music\\.yandex\\.ru/(?:album/\\d+(?:/track/\\d+)?|" +
+            "https://music\\.yandex\\.[a-z]+/(?:album/\\d+(?:/track/\\d+)?|" +
                 "users/[^/\\s]+/playlists/\\d+|" +
                 "playlists/(?:[a-z]{2}\\.)?[0-9a-fA-F]{8}-" +
                 "(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})(?:\\?[^\\s]*)?",

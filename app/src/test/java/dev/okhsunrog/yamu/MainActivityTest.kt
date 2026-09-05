@@ -23,6 +23,26 @@ class MainActivityTest {
     }
 
     @Test
+    fun acceptsInternationalTrackLinks() {
+        val link =
+            "https://music.yandex.com/album/37413309/track/5407131" +
+                "?utm_medium=copy_link&ref_id=2ea5550f-baf7-4185-be28-0415d373ae4e"
+
+        assertEquals(link, MainActivity.extractResourceLink(link))
+        assertEquals(
+            "https://music.yandex.kz/album/37413309",
+            MainActivity.extractResourceLink("https://music.yandex.kz/album/37413309"),
+        )
+    }
+
+    @Test
+    fun rejectsLookalikeHosts() {
+        assertNull(MainActivity.extractResourceLink("https://music.yandex.evil.com/album/1"))
+        assertNull(MainActivity.extractResourceLink("https://music.yandex.ru.example/album/1"))
+        assertNull(MainActivity.extractResourceLink("http://music.yandex.ru/album/1"))
+    }
+
+    @Test
     fun rejectsMalformedPlaylistUuid() {
         assertNull(
             MainActivity.extractResourceLink(
