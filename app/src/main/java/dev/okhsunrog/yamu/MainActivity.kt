@@ -14,7 +14,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import java.util.regex.Pattern
 
 class MainActivity : ComponentActivity() {
     private lateinit var tokenStore: TokenStore
@@ -52,10 +51,10 @@ class MainActivity : ComponentActivity() {
                 intent.getStringExtra(Intent.EXTRA_TEXT)
             else -> null
         }
-        val link = extractResourceLink(candidate)
+        val link = LinkParser.extractSupportedUrl(candidate)
         if (link == null) {
             if (candidate != null) {
-                Log.w(TAG, "Ignoring ${intent?.action} without a Yandex Music link: $candidate")
+                Log.w(TAG, "Ignoring ${intent?.action} without a supported link: $candidate")
             }
             return
         }
@@ -71,7 +70,7 @@ class MainActivity : ComponentActivity() {
         val manager = getSystemService(ShortcutManager::class.java) ?: return
         val builder = ShortcutInfo.Builder(this, "download-shared-track")
             .setShortLabel("Скачать")
-            .setLongLabel("Скачать из Яндекс Музыки")
+            .setLongLabel("Скачать музыку (Яндекс, YouTube, VK, TikTok, SoundCloud)")
             .setIcon(Icon.createWithResource(this, android.R.drawable.stat_sys_download_done))
             .setIntent(Intent(Intent.ACTION_VIEW).setClass(this, MainActivity::class.java))
             .setCategories(setOf(SHARE_CATEGORY))
@@ -84,18 +83,8 @@ class MainActivity : ComponentActivity() {
         private const val TAG = "YamuMain"
         private const val SHARE_CATEGORY =
             "dev.okhsunrog.yamu.category.DOWNLOAD"
-        private val YANDEX_MUSIC_LINK = Pattern.compile(
-            "https://music\\.yandex\\.[a-z]+/(?:album/\\d+(?:/track/\\d+)?|" +
-                "users/[^/\\s]+/playlists/\\d+|" +
-                "playlists/(?:[a-z]{2}\\.)?[0-9a-fA-F]{8}-" +
-                "(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})(?:\\?[^\\s]*)?",
-        )
 
-        fun extractResourceLink(text: String?): String? {
-            val matcher = YANDEX_MUSIC_LINK.matcher(text?.trim().orEmpty())
-            if (!matcher.find()) return null
-            return matcher.group().replace(Regex("[),.;!?]+$"), "")
-        }
+        fun extractResourceLink(text: String?): String? = LinkParser.extractYandexLink(text)
     }
 }
 

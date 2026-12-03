@@ -18,6 +18,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -99,7 +100,7 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CANCEL) {
             DownloadCoordinator.update(DownloadStatus.Cancelling)
-            NativeBridge.cancelDownload()
+            cancelActiveEngines()
             updateNotification(DownloadStatus.Cancelling)
             if (downloadJob?.isActive != true) stopSelf()
             return START_NOT_STICKY
@@ -116,7 +117,9 @@ class DownloadService : Service() {
                 throw error
             } catch (error: Throwable) {
                 val cancelled = DownloadCoordinator.status.value is DownloadStatus.Cancelling ||
-                    error.message?.contains("cancelled", ignoreCase = true) == true
+                    error is YoutubeDL.CanceledException ||
+                    error.message?.contains("cancelled", ignoreCase = true) == true ||
+                    error.message?.contains("canceled", ignoreCase = true) == true
                 if (cancelled) {
                     Log.i(DOWNLOAD_TAG, "Download cancelled: $resourceLink")
                 } else {
@@ -140,7 +143,7 @@ class DownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        if (downloadJob?.isActive == true) NativeBridge.cancelDownload()
+        if (downloadJob?.isActive == true) cancelActiveEngines()
         scope.cancel()
         super.onDestroy()
     }
@@ -149,18 +152,49 @@ class DownloadService : Service() {
         DownloadCoordinator.update(
             DownloadStatus.Failure("Android остановил слишком долгое скачивание"),
         )
-        NativeBridge.cancelDownload()
+        cancelActiveEngines()
         downloadJob?.cancel(CancellationException("foreground service timed out"))
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
+    private fun cancelActiveEngines() {
+        NativeBridge.cancelDownload()
+        YtDlpDownloader.cancel()
+        VkMusicClient.cancel()
+    }
+
     private suspend fun runDownload(resourceLink: String?) {
-        val token = withContext(Dispatchers.IO) { TokenStore(this@DownloadService).load() }
-        require(token.isNotBlank() && !resourceLink.isNullOrBlank()) {
-            "Не хватает данных для скачивания"
+        val rawLink = resourceLink?.takeIf { it.isNotBlank() }
+            ?: error("Не хватает ссылки для скачивания")
+        var parsed = LinkParser.parse(rawLink)
+            ?: error("Ссылка не распознана")
+        if (parsed is ParsedLink.VkMusic && parsed.target is VkMusicTarget.ShortLink) {
+            val resolvedUrl = withContext(Dispatchers.IO) {
+                VkMusicClient.resolveShortUrl(parsed.url)
+            }
+            parsed = LinkParser.parse(resolvedUrl)
+                ?: error("Не удалось распознать ссылку после перехода: $resolvedUrl")
         }
+
         val settings = SettingsStore(this@DownloadService)
+        val downloadsRoot = cacheDir.resolve("downloads")
+        when (val link = parsed) {
+            is ParsedLink.YandexMusic -> runYandexDownload(link.url, settings, downloadsRoot)
+            is ParsedLink.VkMusic -> runVkDownload(link.target, settings, downloadsRoot)
+            is ParsedLink.YtDlp -> runYtDlpDownload(link, settings, downloadsRoot)
+        }
+    }
+
+    private suspend fun runYandexDownload(
+        resourceLink: String,
+        settings: SettingsStore,
+        downloadsRoot: java.io.File,
+    ) {
+        val token = withContext(Dispatchers.IO) { TokenStore(this@DownloadService).load() }
+        require(token.isNotBlank()) {
+            "Войдите через Яндекс, чтобы скачивать с Яндекс.Музыки"
+        }
         val lyricsDirectoryUri = settings.lyricsDirectoryUri?.toUri()
         val saveLyricsFiles = settings.saveLyricsFiles
         if (saveLyricsFiles) {
@@ -175,7 +209,7 @@ class DownloadService : Service() {
                 NativeBridge.downloadResource(
                     token,
                     resourceLink,
-                    cacheDir.resolve("downloads").absolutePath,
+                    downloadsRoot.absolutePath,
                     settings.audioQuality.nativeValue,
                     settings.preferMp3,
                     settings.embedLyrics,
@@ -212,6 +246,118 @@ class DownloadService : Service() {
                 }
             }
         }
+    }
+
+    private suspend fun runYtDlpDownload(
+        parsed: ParsedLink.YtDlp,
+        settings: SettingsStore,
+        downloadsRoot: java.io.File,
+    ) {
+        var lastNotification = 0L
+        val result = YtDlpDownloader.downloadAudio(
+            context = this@DownloadService,
+            parsed = parsed,
+            workRoot = downloadsRoot,
+            quality = settings.audioQuality,
+            preferMp3 = settings.preferMp3,
+        ) { progress ->
+            if (DownloadCoordinator.status.value !is DownloadStatus.Cancelling) {
+                val status = DownloadStatus.Downloading(progress)
+                DownloadCoordinator.update(status)
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastNotification >= NOTIFICATION_INTERVAL_MS) {
+                    updateNotification(status)
+                    lastNotification = now
+                }
+            }
+        }
+        val publishing = DownloadStatus.Downloading(
+            NativeDownloadProgress(phase = "publishing", cancellable = false),
+        )
+        DownloadCoordinator.update(publishing)
+        updateNotification(publishing)
+        val download = withContext(Dispatchers.IO) {
+            publishMediaFiles(
+                title = result.title,
+                collectionDirectory = result.collectionDirectory,
+                isCollection = result.isCollection,
+                files = result.files,
+                skippedCount = 0,
+            )
+        }
+        DownloadCoordinator.update(DownloadStatus.Success(download))
+    }
+
+    private suspend fun runVkDownload(
+        target: VkMusicTarget,
+        settings: SettingsStore,
+        downloadsRoot: java.io.File,
+    ) {
+        var lastNotification = 0L
+        val vkAuthStore = VkAuthStore(this@DownloadService)
+        val result = withContext(Dispatchers.IO) {
+            VkMusicClient.download(
+                context = this@DownloadService,
+                target = target,
+                vkAuthStore = vkAuthStore,
+                workRoot = downloadsRoot,
+                preferMp3 = settings.preferMp3,
+            ) { progress ->
+                if (DownloadCoordinator.status.value !is DownloadStatus.Cancelling) {
+                    val status = DownloadStatus.Downloading(progress)
+                    DownloadCoordinator.update(status)
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastNotification >= NOTIFICATION_INTERVAL_MS) {
+                        updateNotification(status)
+                        lastNotification = now
+                    }
+                }
+            }
+        }
+        val publishing = DownloadStatus.Downloading(
+            NativeDownloadProgress(phase = "publishing", cancellable = false),
+        )
+        DownloadCoordinator.update(publishing)
+        updateNotification(publishing)
+        val download = withContext(Dispatchers.IO) {
+            publishMediaFiles(
+                title = result.title,
+                collectionDirectory = result.collectionDirectory,
+                isCollection = result.isCollection,
+                files = result.files,
+                skippedCount = result.skippedCount,
+            )
+        }
+        DownloadCoordinator.update(DownloadStatus.Success(download))
+    }
+
+    private fun publishMediaFiles(
+        title: String,
+        collectionDirectory: String?,
+        isCollection: Boolean,
+        files: List<DownloadedMediaFile>,
+        skippedCount: Int,
+    ): PublishedDownload {
+        val published = ArrayList<PublishedTrack>(files.size)
+        files.forEach { item ->
+            published += TrackPublisher.publish(
+                this,
+                item.file.absolutePath,
+                item.relativeDirectory,
+            )
+        }
+        files.firstOrNull()?.file?.let { first ->
+            val jobDir = if (collectionDirectory != null) first.parentFile?.parentFile else first.parentFile
+            jobDir?.takeIf { it.name.startsWith("ytdlp-") || it.name.startsWith("vk-") }?.deleteRecursively()
+        }
+        return PublishedDownload(
+            title = title,
+            location = listOfNotNull("Music/Ya Music", collectionDirectory).joinToString("/"),
+            fileCount = published.size,
+            skippedCount = skippedCount,
+            isCollection = isCollection,
+            shareTrack = published.singleOrNull().takeIf { !isCollection },
+        )
     }
 
     private fun startAsForeground() {

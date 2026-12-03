@@ -64,7 +64,7 @@ android {
         applicationId = "dev.okhsunrog.yamu"
         minSdk = 26
         targetSdk = 37
-        versionCode = 7
+        versionCode = 8
         versionName = yamuVersionName
         buildConfigField("String", "FFMPEG_REVISION", "\"$ffmpegRevision\"")
     }
@@ -115,6 +115,12 @@ android {
         compose = true
     }
 
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     sourceSets["main"].jniLibs.directories.add(rustJniLibsDir.get().asFile.absolutePath)
     sourceSets["main"].assets.directories.add(rootProject.file("LICENSES").absolutePath)
 }
@@ -132,6 +138,9 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("rustls:rustls-platform-verifier:0.1.1")
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
 }

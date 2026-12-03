@@ -240,6 +240,81 @@ pub extern "system" fn Java_dev_okhsunrog_yamu_NativeBridge_downloadResource<'ca
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_okhsunrog_yamu_NativeBridge_applyMetadata<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    file_path: JString<'caller>,
+    extension: JString<'caller>,
+    title: JString<'caller>,
+    artist: JString<'caller>,
+    album: JString<'caller>,
+    cover_url: JString<'caller>,
+) {
+    unowned_env
+        .with_env(|env| -> std::result::Result<(), NativeError> {
+            let file_path = file_path.try_to_string(env)?;
+            let extension = extension.try_to_string(env)?;
+            let title = title.try_to_string(env)?;
+            let artist = artist.try_to_string(env)?;
+            let album = album.try_to_string(env)?;
+            let cover_url = cover_url.try_to_string(env)?;
+            runtime()?.block_on(apply_metadata_to_file(
+                Path::new(&file_path),
+                &extension,
+                &title,
+                &artist,
+                &album,
+                &cover_url,
+            ))?;
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+async fn apply_metadata_to_file(
+    file_path: &Path,
+    extension: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    cover_url: &str,
+) -> Result<()> {
+    let cancellation = CancellationToken::new();
+    let cover_url = cover_url.trim();
+    let artwork = if cover_url.is_empty() {
+        None
+    } else {
+        fetch_artwork_from_url(cover_url, &cancellation).await
+    };
+    let clean_title = title.trim();
+    let clean_artist = artist.trim();
+    let clean_album = album.trim();
+    let metadata = TrackMetadata {
+        title: if clean_title.is_empty() {
+            "Untitled".to_owned()
+        } else {
+            clean_title.to_owned()
+        },
+        artist: if clean_artist.is_empty() {
+            "Unknown artist".to_owned()
+        } else {
+            clean_artist.to_owned()
+        },
+        album: (!clean_album.is_empty()).then(|| clean_album.to_owned()),
+        album_artist: None,
+        genre: None,
+        year: None,
+        track_number: None,
+        disc_number: None,
+        lyrics: None,
+    };
+    let backend = Ffmpeg;
+    write_metadata(&backend, file_path, &metadata, artwork).await?;
+    verify_audio_file(&backend, file_path, extension).await?;
+    Ok(())
+}
+
 fn runtime() -> Result<&'static tokio::runtime::Runtime> {
     if let Some(runtime) = RUNTIME.get() {
         return Ok(runtime);
@@ -793,6 +868,13 @@ async fn fetch_artwork(
             .first()
             .and_then(|album| album.cover_url("600x600"))
     })?;
+    fetch_artwork_from_url(url.as_ref(), cancellation).await
+}
+
+async fn fetch_artwork_from_url(
+    url: &str,
+    cancellation: &CancellationToken,
+) -> Option<Vec<u8>> {
     let client = artwork_client().ok()?;
     let mut response = tokio::select! {
         () = cancellation.cancelled() => return None,

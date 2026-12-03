@@ -30,4 +30,13 @@ final class NativeBridge {
             boolean embedLyrics,
             boolean saveLyricsFiles
     );
+
+    static native void applyMetadata(
+            String filePath,
+            String extension,
+            String title,
+            String artist,
+            String album,
+            String coverUrl
+    );
 }

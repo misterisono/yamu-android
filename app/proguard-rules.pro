@@ -3,3 +3,8 @@
 
 # The Rust verifier loads these classes by their fully-qualified names through JNI.
 -keep class org.rustls.platformverifier.** { *; }
+
+# Keep youtubedl-android, Jackson mappers, and commons-compress for R8 release builds.
+-keep class com.yausername.** { *; }
+-keep class com.fasterxml.jackson.** { *; }
+-keep class org.apache.commons.compress.** { *; }

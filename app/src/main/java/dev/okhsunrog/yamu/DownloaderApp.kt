@@ -46,10 +46,12 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -94,6 +96,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -131,6 +134,7 @@ internal data class NativeDownloadProgress(
     val phase: String = "preparing",
     val downloaded: Long = 0,
     val total: Long? = null,
+    val isPercentage: Boolean = false,
     val cancellable: Boolean = true,
     val item: Int = 0,
     val itemTotal: Int = 0,
@@ -150,14 +154,23 @@ internal fun DownloaderApp(
     tokenStore: TokenStore,
     incomingLink: IncomingLink?,
 ) {
-    var accessToken by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val vkAuthStore = remember(context) { VkAuthStore(context) }
+    var yandexToken by remember { mutableStateOf<String?>(null) }
+    var hasVkSession by remember { mutableStateOf<Boolean?>(null) }
+    var showYandexAuth by rememberSaveable { mutableStateOf(false) }
+    var showVkAuth by rememberSaveable { mutableStateOf(false) }
+    var pendingAuthLink by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(tokenStore) {
-        accessToken = withContext(Dispatchers.IO) { tokenStore.load() }
+
+    LaunchedEffect(tokenStore, vkAuthStore) {
+        yandexToken = withContext(Dispatchers.IO) { tokenStore.load() }
+        hasVkSession = withContext(Dispatchers.IO) { vkAuthStore.load() != null }
     }
 
-    val loadedToken = accessToken
-    if (loadedToken == null) {
+    val loadedToken = yandexToken
+    val loadedVk = hasVkSession
+    if (loadedToken == null || loadedVk == null) {
         AppScaffold {
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -169,35 +182,82 @@ internal fun DownloaderApp(
         return
     }
 
-    AnimatedContent(
-        targetState = loadedToken.isNotBlank(),
-        label = "authentication-gate",
-    ) { authenticated ->
-        if (authenticated) {
-            DownloaderScreen(
-                incomingLink = incomingLink,
-                onLogout = {
-                    scope.launch {
-                        withContext(Dispatchers.IO) { tokenStore.clear() }
-                        accessToken = ""
-                    }
-                },
-            )
-        } else {
-            AuthScreen(
-                pendingLink = incomingLink?.url,
-                onAuthorized = { token ->
-                    withContext(Dispatchers.IO) { tokenStore.save(token) }
-                    accessToken = token
-                },
-            )
+    if (showYandexAuth) {
+        BackHandler {
+            pendingAuthLink = null
+            showYandexAuth = false
         }
+        AuthScreen(
+            pendingLink = pendingAuthLink,
+            onBack = {
+                pendingAuthLink = null
+                showYandexAuth = false
+            },
+            onAuthorized = { token ->
+                withContext(Dispatchers.IO) { tokenStore.save(token) }
+                yandexToken = token
+                showYandexAuth = false
+                pendingAuthLink?.let { url ->
+                    pendingAuthLink = null
+                    DownloadCoordinator.start(context, url)
+                }
+            },
+        )
+        return
+    }
+
+    DownloaderScreen(
+        incomingLink = incomingLink,
+        isYandexConnected = loadedToken.isNotBlank(),
+        isVkConnected = loadedVk,
+        onRequireYandexAuth = { link ->
+            pendingAuthLink = link
+            showYandexAuth = true
+        },
+        onRequireVkAuth = { link ->
+            pendingAuthLink = link
+            showVkAuth = true
+        },
+        onYandexLogout = {
+            scope.launch {
+                withContext(Dispatchers.IO) { tokenStore.clear() }
+                yandexToken = ""
+            }
+        },
+        onVkLogout = {
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    vkAuthStore.clear()
+                    clearVkWebCookies()
+                }
+                hasVkSession = false
+            }
+        },
+    )
+
+    if (showVkAuth) {
+        VkWebLoginDialog(
+            onDismiss = {
+                pendingAuthLink = null
+                showVkAuth = false
+            },
+            onAuthorized = { session ->
+                withContext(Dispatchers.IO) { vkAuthStore.save(session) }
+                hasVkSession = true
+                showVkAuth = false
+                pendingAuthLink?.let { url ->
+                    pendingAuthLink = null
+                    DownloadCoordinator.start(context, url)
+                }
+            },
+        )
     }
 }
 
 @Composable
 private fun AuthScreen(
     pendingLink: String?,
+    onBack: () -> Unit,
     onAuthorized: suspend (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -279,7 +339,7 @@ private fun AuthScreen(
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            AppHeader(subtitle = "Музыка по ссылке — в лучшем качестве")
+            ScreenTitle(title = "Вход в Яндекс", onBack = onBack)
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -444,12 +504,16 @@ private fun AuthorizationCode(
 @Composable
 private fun DownloaderScreen(
     incomingLink: IncomingLink?,
-    onLogout: () -> Unit,
+    isYandexConnected: Boolean,
+    isVkConnected: Boolean,
+    onRequireYandexAuth: (String?) -> Unit,
+    onRequireVkAuth: (String?) -> Unit,
+    onYandexLogout: () -> Unit,
+    onVkLogout: () -> Unit,
 ) {
     var link by rememberSaveable { mutableStateOf(incomingLink?.url.orEmpty()) }
     val context = LocalContext.current
     val status by DownloadCoordinator.status.collectAsState()
-    val backend = remember { NativeBridge.mediaBackend() }
     val settingsStore = remember(context) { SettingsStore(context) }
     var selectedSection by rememberSaveable { mutableStateOf(AppSection.Download) }
     var audioQuality by rememberSaveable { mutableStateOf(settingsStore.audioQuality) }
@@ -495,17 +559,31 @@ private fun DownloaderScreen(
     }
 
     fun download(rawLink: String) {
-        val normalizedLink = MainActivity.extractResourceLink(rawLink)
-        if (normalizedLink == null) {
+        val parsed = LinkParser.parse(rawLink)
+        if (parsed == null) {
             Log.w(DOWNLOAD_TAG, "Rejected link: ${rawLink.trim()}")
             DownloadCoordinator.reject(
-                "Ссылка не распознана. Нужна ссылка music.yandex.* на трек, альбом или плейлист",
+                "Ссылка не распознана. Поддерживаются: Яндекс.Музыка, YouTube, ВК, TikTok, SoundCloud",
             )
             return
         }
-        Log.i(DOWNLOAD_TAG, "Starting download for $normalizedLink")
-        link = normalizedLink
-        DownloadCoordinator.start(context, normalizedLink)
+        link = parsed.url
+        when (parsed) {
+            is ParsedLink.YandexMusic -> if (!isYandexConnected) {
+                onRequireYandexAuth(parsed.url)
+                return
+            }
+            is ParsedLink.VkMusic -> if (!isVkConnected && parsed.target !is VkMusicTarget.ShortLink) {
+                onRequireVkAuth(parsed.url)
+                return
+            } else if (!isVkConnected) {
+                onRequireVkAuth(parsed.url)
+                return
+            }
+            is ParsedLink.YtDlp -> Unit
+        }
+        Log.i(DOWNLOAD_TAG, "Starting download for ${parsed.url}")
+        DownloadCoordinator.start(context, parsed.url)
     }
 
     LaunchedEffect(incomingLink?.sequence) {
@@ -541,33 +619,18 @@ private fun DownloaderScreen(
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            AppHeader(subtitle = "из Яндекс Музыки · $backend", onLogout = onLogout)
+            AppHeader(subtitle = "Яндекс · YouTube · ВК · TikTok · SoundCloud")
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = lerp(
-                    MaterialTheme.colorScheme.surface,
-                    Color(0xFF2E7D32),
-                    if (isSystemInDarkTheme()) 0.22f else 0.12f,
-                ),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = Color(0xFF66BB6A),
-                    )
-                    Text("Вход выполнен", fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onLogout) { Text("Выйти") }
-                }
-            }
+            AccountsQuickRow(
+                isYandexConnected = isYandexConnected,
+                isVkConnected = isVkConnected,
+                onYandexClick = {
+                    if (isYandexConnected) onYandexLogout() else onRequireYandexAuth(null)
+                },
+                onVkClick = {
+                    if (isVkConnected) onVkLogout() else onRequireVkAuth(null)
+                },
+            )
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -587,7 +650,7 @@ private fun DownloaderScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Вставьте ссылку на трек, альбом или плейлист либо отправьте её через «Поделиться».",
+                        text = "Вставьте ссылку с Яндекс.Музыки, YouTube, ВК (музыка/видео), TikTok или SoundCloud либо отправьте её через «Поделиться».",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -599,8 +662,8 @@ private fun DownloaderScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !status.isBusy,
-                        label = { Text("Ссылка на музыку") },
-                        placeholder = { Text("Трек, альбом или плейлист") },
+                        label = { Text("Ссылка на трек или плейлист") },
+                        placeholder = { Text("Яндекс, YouTube, ВК, TikTok, SoundCloud") },
                         leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null) },
                         trailingIcon = {
                             AnimatedVisibility(link.isNotBlank()) {
@@ -664,6 +727,7 @@ private fun DownloaderScreen(
             ) {
                 FeaturePill(Icons.Rounded.Share, "Принимает shared-ссылки")
                 FeaturePill(Icons.Rounded.CheckCircle, audioQuality.pillLabel)
+                FeaturePill(Icons.Rounded.MusicNote, "Вшивает обложки")
             }
                 Spacer(Modifier.height(4.dp))
             }
@@ -697,8 +761,82 @@ private fun DownloaderScreen(
                     }
                 },
                 lyricsDirectoryError = lyricsDirectoryError,
-                onLogout = onLogout,
+                isYandexConnected = isYandexConnected,
+                isVkConnected = isVkConnected,
+                onYandexConnect = { onRequireYandexAuth(null) },
+                onYandexLogout = onYandexLogout,
+                onVkConnect = { onRequireVkAuth(null) },
+                onVkLogout = onVkLogout,
             )
+        }
+    }
+}
+
+@Composable
+private fun AccountsQuickRow(
+    isYandexConnected: Boolean,
+    isVkConnected: Boolean,
+    onYandexClick: () -> Unit,
+    onVkClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        AccountQuickChip(
+            modifier = Modifier.weight(1f),
+            name = "Яндекс",
+            connected = isYandexConnected,
+            onClick = onYandexClick,
+        )
+        AccountQuickChip(
+            modifier = Modifier.weight(1f),
+            name = "ВКонтакте",
+            connected = isVkConnected,
+            onClick = onVkClick,
+        )
+    }
+}
+
+@Composable
+private fun AccountQuickChip(
+    modifier: Modifier = Modifier,
+    name: String,
+    connected: Boolean,
+    onClick: () -> Unit,
+) {
+    val accent = if (connected) Color(0xFF66BB6A) else MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = lerp(
+            MaterialTheme.colorScheme.surface,
+            accent,
+            if (connected) (if (isSystemInDarkTheme()) 0.18f else 0.12f) else 0.06f,
+        ),
+        onClick = onClick,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (connected) Icons.Rounded.CheckCircle else Icons.Rounded.AccountCircle,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (connected) "Вход выполнен" else "Нажмите для входа",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -714,8 +852,22 @@ private fun SettingsContent(
     saveLyricsFiles: Boolean,
     onSaveLyricsFilesChange: (Boolean) -> Unit,
     lyricsDirectoryError: String?,
-    onLogout: () -> Unit,
+    isYandexConnected: Boolean,
+    isVkConnected: Boolean,
+    onYandexConnect: () -> Unit,
+    onYandexLogout: () -> Unit,
+    onVkConnect: () -> Unit,
+    onVkLogout: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var ytdlpVersion by remember { mutableStateOf<String?>(null) }
+    var ytdlpUpdating by remember { mutableStateOf(false) }
+    var ytdlpMessage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        ytdlpVersion = YtDlpDownloader.currentVersion(context)
+    }
+
     var showLicenses by rememberSaveable { mutableStateOf(false) }
     if (showLicenses) {
         OpenSourceLicensesContent(onBack = { showLicenses = false })
@@ -729,7 +881,7 @@ private fun SettingsContent(
             .padding(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        AppHeader(subtitle = "Настройки скачивания", onLogout = onLogout)
+        AppHeader(subtitle = "Настройки скачивания")
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -901,6 +1053,130 @@ private fun SettingsContent(
                         text = error,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+            ),
+            elevation = CardDefaults.elevatedCardElevation(defaultElevation = 3.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    text = "Аккаунты",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Яндекс.Музыка", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (isYandexConnected) "Подключена (OAuth)" else "Не подключена",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(onClick = if (isYandexConnected) onYandexLogout else onYandexConnect) {
+                        Text(if (isYandexConnected) "Выйти" else "Войти")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("ВКонтакте (Музыка)", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (isVkConnected) "Сессия сохранена" else "Не подключена",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(onClick = if (isVkConnected) onVkLogout else onVkConnect) {
+                        Text(if (isVkConnected) "Выйти" else "Войти")
+                    }
+                }
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+            ),
+            elevation = CardDefaults.elevatedCardElevation(defaultElevation = 3.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "YouTube, TikTok, SoundCloud",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Движок yt-dlp: ${ytdlpVersion ?: "инициализируется при скачивании"}. " +
+                        "Обновляется прямо внутри приложения без пересборки APK.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                    onClick = {
+                        if (ytdlpUpdating) return@Button
+                        ytdlpUpdating = true
+                        ytdlpMessage = null
+                        scope.launch {
+                            val result = runCatching { YtDlpDownloader.updateEngine(context) }
+                            result.onSuccess { (status, version) ->
+                                ytdlpVersion = version
+                                ytdlpMessage = when (status) {
+                                    YoutubeDL.UpdateStatus.DONE -> "Обновлено до ${version ?: "актуальной версии"}"
+                                    YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Уже установлена актуальная версия (${version ?: "latest"})"
+                                    null -> "Готово"
+                                }
+                            }.onFailure { error ->
+                                ytdlpMessage = "Не удалось обновить: ${error.message ?: "ошибка сети"}"
+                            }
+                            ytdlpUpdating = false
+                        }
+                    },
+                    enabled = !ytdlpUpdating,
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    if (ytdlpUpdating) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text("Обновляю yt-dlp…")
+                    } else {
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null)
+                        Spacer(Modifier.size(8.dp))
+                        Text("Обновить движок yt-dlp")
+                    }
+                }
+                ytdlpMessage?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -1323,6 +1599,7 @@ internal fun progressDescription(progress: NativeDownloadProgress): String {
         ""
     }
     if (progress.phase != "downloading" || progress.downloaded <= 0) return item + phase
+    if (progress.isPercentage) return "$item$phase · ${progress.downloaded}%"
     val downloaded = formatBytes(progress.downloaded)
     return progress.total
         ?.takeIf { it > 0 }
