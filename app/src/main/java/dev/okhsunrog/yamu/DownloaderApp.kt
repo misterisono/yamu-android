@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -61,6 +63,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -79,12 +82,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -447,6 +452,7 @@ private fun DownloaderScreen(
     val backend = remember { NativeBridge.mediaBackend() }
     val settingsStore = remember(context) { SettingsStore(context) }
     var selectedSection by rememberSaveable { mutableStateOf(AppSection.Download) }
+    var audioQuality by rememberSaveable { mutableStateOf(settingsStore.audioQuality) }
     var preferMp3 by rememberSaveable { mutableStateOf(settingsStore.preferMp3) }
     var embedLyrics by rememberSaveable { mutableStateOf(settingsStore.embedLyrics) }
     var saveLyricsFiles by rememberSaveable { mutableStateOf(settingsStore.saveLyricsFiles) }
@@ -657,12 +663,17 @@ private fun DownloaderScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FeaturePill(Icons.Rounded.Share, "Принимает shared-ссылки")
-                FeaturePill(Icons.Rounded.CheckCircle, "Лучшее качество")
+                FeaturePill(Icons.Rounded.CheckCircle, audioQuality.pillLabel)
             }
                 Spacer(Modifier.height(4.dp))
             }
 
             AppSection.Settings -> SettingsContent(
+                audioQuality = audioQuality,
+                onAudioQualityChange = { quality ->
+                    audioQuality = quality
+                    settingsStore.audioQuality = quality
+                },
                 preferMp3 = preferMp3,
                 onPreferMp3Change = { enabled ->
                     preferMp3 = enabled
@@ -694,6 +705,8 @@ private fun DownloaderScreen(
 
 @Composable
 private fun SettingsContent(
+    audioQuality: AudioQuality,
+    onAudioQualityChange: (AudioQuality) -> Unit,
     preferMp3: Boolean,
     onPreferMp3Change: (Boolean) -> Unit,
     embedLyrics: Boolean,
@@ -731,10 +744,50 @@ private fun SettingsContent(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Text(
-                    text = "Формат аудио",
+                    text = "Формат и качество аудио",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AudioQuality.entries.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .selectable(
+                                    selected = audioQuality == option,
+                                    onClick = { onAudioQualityChange(option) },
+                                    role = Role.RadioButton,
+                                )
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = audioQuality == option,
+                                onClick = null,
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = option.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = option.description,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),

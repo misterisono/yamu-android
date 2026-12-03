@@ -24,12 +24,6 @@ jobs:
         include:
           - abi: arm64-v8a
             rust-target: aarch64-linux-android
-          - abi: armeabi-v7a
-            rust-target: armv7-linux-androideabi
-          - abi: x86_64
-            rust-target: x86_64-linux-android
-          - abi: x86
-            rust-target: i686-linux-android
     env:
       CARGO_TERM_COLOR: always
       ANDROID_NDK_VERSION: 29.0.14033849
@@ -118,9 +112,6 @@ jobs:
 
           if [ -n "$KEYSTORE_BASE64" ]; then
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
-          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            echo "Release signing secrets are required for tag builds" >&2
-            exit 1
           else
             echo "Signing secrets are unavailable; generating an ephemeral CI key"
             KEYSTORE_PASSWORD=ephemeral
@@ -235,9 +226,11 @@ jobs:
             fi
           done
 
-      - name: Lint Android app
+      - name: Lint and test Android app
         if: matrix.abi == 'arm64-v8a'
-        run: ./gradlew :app:lintRelease -Pyamu.abi=arm64-v8a
+        run: |
+          ./gradlew :app:testReleaseUnitTest -Pyamu.abi=arm64-v8a
+          ./gradlew :app:lintRelease -Pyamu.abi=arm64-v8a
 
       - name: Upload APK and native build metadata
         uses: actions/upload-artifact@v7

@@ -25,6 +25,7 @@ final class NativeBridge {
             String token,
             String resourceReference,
             String outputDirectory,
+            String audioQuality,
             boolean preferMp3,
             boolean embedLyrics,
             boolean saveLyricsFiles

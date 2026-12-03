@@ -176,6 +176,7 @@ class DownloadService : Service() {
                     token,
                     resourceLink,
                     cacheDir.resolve("downloads").absolutePath,
+                    settings.audioQuality.nativeValue,
                     settings.preferMp3,
                     settings.embedLyrics,
                     saveLyricsFiles,

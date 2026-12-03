@@ -19,7 +19,7 @@ use yamu::{
         EmbeddedLyrics, MediaBackend as _, TrackMetadata, ffmpeg::Ffmpeg, verify_audio_file,
         write_metadata,
     },
-    models::{Album, AudioCodec, DownloadOptions, Id, LyricsFormat, Track},
+    models::{Album, AudioCodec, DownloadOptions, DownloadQuality, Id, LyricsFormat, Track},
     resource::{AlbumRef, PlaylistSourceRef, TrackRef},
 };
 
@@ -213,6 +213,7 @@ pub extern "system" fn Java_dev_okhsunrog_yamu_NativeBridge_downloadResource<'ca
     token: JString<'caller>,
     resource_reference: JString<'caller>,
     output_directory: JString<'caller>,
+    audio_quality: JString<'caller>,
     prefer_mp3: jni::sys::jboolean,
     embed_lyrics: jni::sys::jboolean,
     save_lyrics_files: jni::sys::jboolean,
@@ -223,10 +224,12 @@ pub extern "system" fn Java_dev_okhsunrog_yamu_NativeBridge_downloadResource<'ca
                 let token = token.try_to_string(env)?;
                 let resource_reference = resource_reference.try_to_string(env)?;
                 let output_directory = output_directory.try_to_string(env)?;
+                let audio_quality = audio_quality.try_to_string(env)?;
                 let result = runtime()?.block_on(download_resource(
                     &token,
                     &resource_reference,
                     Path::new(&output_directory),
+                    &audio_quality,
                     prefer_mp3,
                     embed_lyrics,
                     save_lyrics_files,
@@ -271,10 +274,38 @@ struct DownloadPreferences {
     save_lyrics_files: bool,
 }
 
+fn download_options_for_quality(quality: &str) -> Result<DownloadOptions> {
+    match quality {
+        "low" => Ok(DownloadOptions {
+            quality: DownloadQuality::Low,
+            codecs: vec![
+                AudioCodec::HeAac,
+                AudioCodec::HeAacMp4,
+                AudioCodec::Aac,
+                AudioCodec::AacMp4,
+                AudioCodec::Mp3,
+            ],
+        }),
+        "normal" => Ok(DownloadOptions {
+            quality: DownloadQuality::Normal,
+            codecs: vec![
+                AudioCodec::Aac,
+                AudioCodec::AacMp4,
+                AudioCodec::HeAac,
+                AudioCodec::HeAacMp4,
+                AudioCodec::Mp3,
+            ],
+        }),
+        "lossless" => Ok(DownloadOptions::default()),
+        _ => bail!("unsupported audio quality: {quality}"),
+    }
+}
+
 async fn download_resource(
     token: &str,
     reference: &str,
     output_directory: &Path,
+    audio_quality: &str,
     prefer_mp3: bool,
     embed_lyrics: bool,
     save_lyrics_files: bool,
@@ -386,7 +417,7 @@ async fn download_resource(
     if item_total == 0 {
         bail!("collection contains no tracks");
     }
-    let options = DownloadOptions::default();
+    let options = download_options_for_quality(audio_quality)?;
     let backend = Ffmpeg;
     let preferences = DownloadPreferences {
         prefer_mp3,
@@ -882,12 +913,31 @@ fn update_download_event(event: DownloadEvent) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ResourceReference, is_track_unavailable, lyrics_sidecar_path, parse_resource_link,
-        safe_file_component, write_lyrics_sidecar,
+        ResourceReference, download_options_for_quality, is_track_unavailable, lyrics_sidecar_path,
+        parse_resource_link, safe_file_component, write_lyrics_sidecar,
     };
     use yamu::Error as YamuError;
-    use yamu::models::LyricsFormat;
+    use yamu::models::{AudioCodec, DownloadQuality, LyricsFormat};
     use yamu::resource::PlaylistSourceRef;
+
+    #[test]
+    fn maps_audio_quality_to_download_options() {
+        let low = download_options_for_quality("low").unwrap();
+        assert_eq!(low.quality, DownloadQuality::Low);
+        assert!(!low.codecs.contains(&AudioCodec::Flac));
+        assert!(!low.codecs.contains(&AudioCodec::FlacMp4));
+
+        let normal = download_options_for_quality("normal").unwrap();
+        assert_eq!(normal.quality, DownloadQuality::Normal);
+        assert!(!normal.codecs.contains(&AudioCodec::Flac));
+        assert!(!normal.codecs.contains(&AudioCodec::FlacMp4));
+
+        let lossless = download_options_for_quality("lossless").unwrap();
+        assert_eq!(lossless.quality, DownloadQuality::Lossless);
+        assert!(lossless.codecs.contains(&AudioCodec::Flac));
+
+        assert!(download_options_for_quality("unknown").is_err());
+    }
 
     #[test]
     fn sanitizes_android_file_names() {
