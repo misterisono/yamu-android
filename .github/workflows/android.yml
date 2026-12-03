@@ -229,7 +229,7 @@ jobs:
       - name: Lint and test Android app
         if: matrix.abi == 'arm64-v8a'
         run: |
-          ./gradlew :app:testReleaseUnitTest -Pyamu.abi=arm64-v8a
+          ./gradlew :app:testDebugUnitTest -Pyamu.abi=arm64-v8a
           ./gradlew :app:lintRelease -Pyamu.abi=arm64-v8a
 
       - name: Upload APK and native build metadata
